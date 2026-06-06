@@ -1,0 +1,9 @@
+# Build artifacts
+wifi-signal
+WiFi Signal.app
+*.bak
+
+# macOS
+.DS_Store
+*.swp
+*.swo
