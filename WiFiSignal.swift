@@ -26,6 +26,15 @@ extension Color {
     static let accentBlue = Color(red: 0.15, green: 0.55, blue: 0.85)
 }
 
+// MARK: - Layout Tokens
+
+enum AppLayout {
+    static let contentTop: CGFloat = 12
+    static let contentGutter: CGFloat = 20
+    static let cardInset: CGFloat = 16
+    static let footerVertical: CGFloat = 8
+}
+
 // MARK: - Wi-Fi Data Model
 
 struct WiFiInfo {
@@ -220,7 +229,7 @@ struct SignalRingView: View {
                 .stroke(
                     AngularGradient(
                         gradient: Gradient(colors: [
-                            Color.signalDead, Color.signalWeak, Color.signalFair, Color.signalGood, Color.signalExcellent
+                            Color.radarDim, Color.radarBright, Color.signalExcellent, Color.radarBright
                         ]),
                         center: .center,
                         startAngle: .degrees(-90),
@@ -309,7 +318,7 @@ struct SignalView: View {
                             }
                         }
                     }
-.padding(16)
+.padding(AppLayout.cardInset)
                     .background(
                         RoundedRectangle(cornerRadius: 12)
                             .fill(Color.radarBg2)
@@ -318,11 +327,9 @@ struct SignalView: View {
                                     .stroke(Color.panelBorder, lineWidth: 1)
                             )
                     )
-                    .padding(.horizontal, 12)
 
                     Divider()
                         .background(Color.radarGrid)
-                        .padding(.horizontal, 20)
 
                     // Details
                     VStack(spacing: 5) {
@@ -339,9 +346,10 @@ struct SignalView: View {
 
                         InfoRow(label: "Tx Rate", value: String(format: "%.0f Mbps", monitor.info.transmitRate), icon: "arrow.up.arrow.down", valueColor: Color.radarBright)
                     }
-                    .padding(.horizontal, 20)
                     .padding(.bottom, 12)
                 }
+                .padding(.horizontal, AppLayout.contentGutter)
+                .padding(.top, AppLayout.contentTop)
             } else {
                 VStack(spacing: 14) {
                     Image(systemName: "wifi.slash")
@@ -367,11 +375,10 @@ struct SignalView: View {
                     .controlSize(.small)
                     .tint(Color.radarMid)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
+            .padding(.horizontal, AppLayout.contentGutter)
+            .padding(.vertical, AppLayout.footerVertical)
             .background(Color.radarBg2)
         }
-        .padding(.top, 8)
         .background(Color.panelBg)
     }
 }
@@ -379,17 +386,18 @@ struct SignalView: View {
 // MARK: - Radar Screen View
 
 struct RadarScreenView: View {
-    let quality: Double
     let rssi: Int
     let blips: [RadarBlip]
     let active: Bool
 
     @State private var sweepAngle: Double = 0
-    @State private var apAngle: Double = 0
     @State private var pulseScale: CGFloat = 1.0
+    @State private var sweepTimer: Timer?
+    @State private var pulseTimer: Timer?
 
-    // AP blip orbits slowly (we don't know the real direction of the router)
-    private let apOrbitSpeed: Double = 0.15  // degrees per tick
+    // AP is at a fixed screen-side angle. SwiftUI's Y axis points downward,
+    // so -70° places it upper-right while preserving left/right orientation.
+    private let apFixedAngle: Double = -70.0
 
     var body: some View {
         GeometryReader { geo in
@@ -438,12 +446,17 @@ struct RadarScreenView: View {
 
                 // ---- Sweep glow & line ----
                 if active {
-                    SweepShape(angle: sweepAngle)
+                    SweepShape(angle: sweepAngle, spread: 42)
                         .fill(AngularGradient(
-                            gradient: Gradient(colors: [Color.radarBright.opacity(0.1), Color.radarBright.opacity(0.02), .clear]),
+                            gradient: Gradient(colors: [
+                                .clear,
+                                Color.radarBright.opacity(0.025),
+                                Color.radarBright.opacity(0.09),
+                                Color.radarBright.opacity(0.20)
+                            ]),
                             center: .center,
-                            startAngle: .degrees(sweepAngle - 20),
-                            endAngle: .degrees(sweepAngle + 5)
+                            startAngle: .degrees(sweepAngle - 42),
+                            endAngle: .degrees(sweepAngle)
                         ))
                         .frame(width: size, height: size)
                         .position(c)
@@ -455,22 +468,13 @@ struct RadarScreenView: View {
                             y: c.y + r * sin(CGFloat(sweepAngle * .pi / 180))
                         ))
                     }
-                    .stroke(Color.radarBright.opacity(0.4), lineWidth: 1.5)
-                    .shadow(color: Color.radarBright.opacity(0.2), radius: 3)
-
-                    Circle()
-                        .fill(Color.radarBright.opacity(0.6))
-                        .frame(width: 4, height: 4)
-                        .position(
-                            x: c.x + r * cos(CGFloat(sweepAngle * .pi / 180)),
-                            y: c.y + r * sin(CGFloat(sweepAngle * .pi / 180))
-                        )
+                    .stroke(Color.radarBright.opacity(0.55), lineWidth: 1.1)
                 }
 
                 // ---- AP historical trail (fading) ----
-                ForEach(blips.suffix(50)) { blip in
+                ForEach(Array(blips.suffix(50).enumerated()), id: \.element.id) { idx, blip in
                     let d = distanceForRSSI(blip.rssi, radius: r)
-                    let a = angleForHistoricalBlip(blip)
+                    let a = Double(idx * 7 % 360)
                     let op = blip.opacity * 0.35
                     let sz: CGFloat = max(2, 3.5 * CGFloat(blip.opacity))
                     Circle()
@@ -482,10 +486,10 @@ struct RadarScreenView: View {
                         )
                 }
 
-                // ---- AP target blip (orbits to show direction uncertainty) ----
+                // ---- AP target blip (fixed screen-side upper-right) ----
                 if active {
                     let apDist = distanceForRSSI(rssi, radius: r)
-                    let apRad = apAngle * .pi / 180.0
+                    let apRad = apFixedAngle * .pi / 180.0
                     let apPos = CGPoint(
                         x: c.x + apDist * cos(CGFloat(apRad)),
                         y: c.y + apDist * sin(CGFloat(apRad))
@@ -576,55 +580,60 @@ struct RadarScreenView: View {
         .onAppear {
             startAnimations()
         }
+        .onDisappear {
+            stopAnimations()
+        }
+        .onChange(of: active) { _, newActive in
+            if newActive { startAnimations() } else { stopAnimations() }
+        }
     }
 
     func startAnimations() {
-        let tick: TimeInterval = 0.02
-        // Sweep line rotates
-        Timer.scheduledTimer(withTimeInterval: tick, repeats: true) { _ in
+        stopAnimations()
+        guard active else { return }
+
+        // One 50Hz timer for sweep (down from two 50Hz + one 1Hz leaky timers)
+        sweepTimer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
             sweepAngle = (sweepAngle + 1).truncatingRemainder(dividingBy: 360)
         }
-        // AP blip orbits slowly (unknown actual direction)
-        Timer.scheduledTimer(withTimeInterval: tick, repeats: true) { _ in
-            apAngle = (apAngle + apOrbitSpeed).truncatingRemainder(dividingBy: 360)
-        }
-        // Pulsing effect
-        Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+
+        pulseTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
             withAnimation(.easeInOut(duration: 1.0)) {
                 pulseScale = 0.5 + Double.random(in: 0...0.5)
             }
         }
     }
 
+    func stopAnimations() {
+        sweepTimer?.invalidate()
+        sweepTimer = nil
+        pulseTimer?.invalidate()
+        pulseTimer = nil
+    }
+
     /// RSSI → distance from center. Stronger signal = closer to laptop.
     func distanceForRSSI(_ rssi: Int, radius: CGFloat) -> CGFloat {
-        // -30 dBm → center (strongest, but offset for visibility)
-        // -90 dBm → edge (weakest)
         let clamped = max(-95, min(-30, Double(rssi)))
-        let normalized = (clamped + 95) / 65.0  // 0..1, 1 = best signal
+        let normalized = (clamped + 95) / 65.0
         // Invert so stronger signal is closer to center
         return radius * CGFloat(0.08 + (1.0 - normalized) * 0.82)
     }
-
-    /// Distribute historical blips around the orbit
-    func angleForHistoricalBlip(_ blip: RadarBlip) -> Double {
-        let idx = blips.firstIndex(where: { $0.id == blip.id }) ?? 0
-        return Double(idx * 7 % 360)
-    }
 }
-
 // MARK: - Sweep Shape
 
 struct SweepShape: Shape {
     let angle: Double
+    let spread: Double
 
     func path(in rect: CGRect) -> Path {
         var p = Path()
-        p.move(to: CGPoint(x: rect.midX, y: rect.midY))
-        p.addArc(center: CGPoint(x: rect.midX, y: rect.midY),
-                 radius: max(rect.width, rect.height),
-                 startAngle: .degrees(angle - 20),
-                 endAngle: .degrees(angle + 5),
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radius = min(rect.width, rect.height) / 2
+        p.move(to: center)
+        p.addArc(center: center,
+                 radius: radius,
+                 startAngle: .degrees(angle - spread),
+                 endAngle: .degrees(angle),
                  clockwise: false)
         p.closeSubpath()
         return p
@@ -728,36 +737,16 @@ struct RadarView: View {
         VStack(spacing: 0) {
             // Radar screen
             RadarScreenView(
-                quality: monitor.info.signalQuality,
                 rssi: monitor.info.rssi,
                 blips: monitor.blips,
                 active: monitor.info.active
             )
-            .padding(12)
-            .frame(height: 250)
+            .padding(.horizontal, AppLayout.contentGutter)
+            .padding(.top, AppLayout.contentTop)
+            .padding(.bottom, 12)
+            .frame(height: 250 + AppLayout.contentTop)
 
             if monitor.info.active {
-                // Info bar
-                HStack(spacing: 0) {
-                    radarMetric(label: "RSSI", value: "\(monitor.info.rssi) dBm", color: monitor.info.signalColor)
-                    Divider().frame(height: 28).background(Color.radarGrid)
-                    radarMetric(label: "SNR", value: "\(monitor.info.snr) dB", color: monitor.info.snr > 30 ? Color.signalExcellent : monitor.info.snr > 20 ? Color.signalFair : Color.signalDead)
-                    Divider().frame(height: 28).background(Color.radarGrid)
-                    radarMetric(label: "CH", value: "\(monitor.info.channelNumber)", color: Color.accentBlue)
-                    Divider().frame(height: 28).background(Color.radarGrid)
-                    radarMetric(label: "RATE", value: String(format: "%.0f", monitor.info.transmitRate), color: Color.radarBright)
-                    Divider().frame(height: 28).background(Color.radarGrid)
-                    radarMetric(label: "QUAL", value: "\(Int(monitor.info.signalQuality * 100))%", color: monitor.info.signalColor)
-                }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 8)
-                .background(Color.radarBg2)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.radarGrid, lineWidth: 0.5))
-                .padding(.horizontal, 12)
-                .padding(.bottom, 4)
-
-                Divider().background(Color.radarGrid).padding(.horizontal, 20)
-
                 // Signal history
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -773,18 +762,10 @@ struct RadarView: View {
                     SignalHistoryGraph(blips: monitor.blips)
                         .padding(.leading, 28)
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, AppLayout.contentGutter)
                 .padding(.vertical, 8)
 
-                Divider().background(Color.radarGrid).padding(.horizontal, 20)
-
-                HStack {
-                    InfoRow(label: "Band", value: "\(monitor.info.channelBand)  ·  \(monitor.info.channelWidth)MHz", icon: "antenna.radiowaves.left.and.right", valueColor: Color.radarMid)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 4)
-
-                Divider().background(Color.radarGrid).padding(.horizontal, 20)
+                Divider().background(Color.radarGrid).padding(.horizontal, AppLayout.contentGutter)
 
                 HStack {
                     HStack(spacing: 4) {
@@ -797,8 +778,8 @@ struct RadarView: View {
                         .controlSize(.small)
                         .tint(Color.radarMid)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
+                .padding(.horizontal, AppLayout.contentGutter)
+                .padding(.vertical, AppLayout.footerVertical)
                 .background(Color.radarBg2)
             } else {
                 VStack(spacing: 14) {
@@ -825,6 +806,457 @@ struct RadarView: View {
     }
 }
 
+// MARK: - Speedtest Monitor
+
+@MainActor
+class SpeedtestMonitor: ObservableObject {
+    enum State: Equatable {
+        case idle
+        case running
+        case done(ping: Double, download: Double, upload: Double)
+        case failed(String)
+
+        var isIdle: Bool {
+            if case .idle = self { return true }
+            return false
+        }
+
+        var isDone: Bool {
+            if case .done = self { return true }
+            return false
+        }
+
+        var isRunning: Bool {
+            if case .running = self { return true }
+            return false
+        }
+    }
+
+    @Published var state: State = .idle
+    @Published var liveOutput: String = ""
+    @Published var progress: Double = 0
+
+    private var process: Process?
+    private var progressTimer: Timer?
+    private var startedAt = Date()
+
+    func start() {
+        state = .running
+        liveOutput = ""
+        progress = 0.02
+        startedAt = Date()
+        startProgressTimer()
+
+        let task = Process()
+        // Use direct --simple mode for reliability. It performs the real Ookla speedtest
+        // and avoids script(1) pseudo-terminal hangs from app launches.
+        task.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/speedtest-cli")
+        task.arguments = ["--simple"]
+
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = pipe
+
+        process = task
+
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if let line = String(data: data, encoding: .utf8), !line.isEmpty {
+                Task { @MainActor in
+                    self?.appendOutput(Self.cleanTerminalOutput(line))
+                }
+            }
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                try task.run()
+                task.waitUntilExit()
+
+                pipe.fileHandleForReading.readabilityHandler = nil
+                let remaining = pipe.fileHandleForReading.readDataToEndOfFile()
+                if let line = String(data: remaining, encoding: .utf8), !line.isEmpty {
+                    Task { @MainActor in
+                        self?.appendOutput(Self.cleanTerminalOutput(line))
+                    }
+                }
+
+                Task { @MainActor in
+                    self?.parseOutput()
+                    self?.process = nil
+                    self?.stopProgressTimer()
+                }
+            } catch {
+                Task { @MainActor in
+                    self?.state = .failed(error.localizedDescription)
+                    self?.process = nil
+                    self?.stopProgressTimer()
+                }
+            }
+        }
+    }
+
+    func reset() {
+        process?.terminate()
+        process = nil
+        stopProgressTimer()
+        state = .idle
+        liveOutput = ""
+        progress = 0
+    }
+
+    private func startProgressTimer() {
+        progressTimer?.invalidate()
+        progressTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.advanceFallbackProgress()
+            }
+        }
+    }
+
+    private func stopProgressTimer() {
+        progressTimer?.invalidate()
+        progressTimer = nil
+    }
+
+    private func advanceFallbackProgress() {
+        guard state.isRunning else { return }
+
+        // speedtest-cli does not expose true numeric progress. When its terminal output is buffered
+        // by the app launch environment, keep the ring moving with a conservative time-based estimate.
+        // Real CLI phase/dot parsing in updateProgressFromOutput() still wins whenever output streams.
+        let elapsed = Date().timeIntervalSince(startedAt)
+
+        if elapsed > 45 {
+            process?.terminate()
+            stopProgressTimer()
+            state = .failed("Speedtest timed out after 45 seconds.")
+            return
+        }
+
+        let estimated = min(0.97, 0.02 + (elapsed / 18.0) * 0.95)
+        progress = max(progress, estimated)
+    }
+
+    private func appendOutput(_ text: String) {
+        liveOutput += text
+        updateProgressFromOutput()
+
+        // The script(1) wrapper can occasionally keep the process alive after speedtest-cli has
+        // already printed final results. As soon as Upload is present, parse and finish the UI.
+        if state.isRunning && liveOutput.lowercased().contains("upload:") {
+            parseOutput()
+            if state.isDone {
+                process?.terminate()
+                stopProgressTimer()
+            }
+        }
+    }
+
+    private func updateProgressFromOutput() {
+        let output = liveOutput.lowercased()
+        var nextProgress = 0.02
+
+        if output.contains("retrieving speedtest.net configuration") { nextProgress = max(nextProgress, 0.08) }
+        if output.contains("testing from") { nextProgress = max(nextProgress, 0.14) }
+        if output.contains("retrieving speedtest.net server list") { nextProgress = max(nextProgress, 0.22) }
+        if output.contains("selecting best server") { nextProgress = max(nextProgress, 0.32) }
+        if output.contains("hosted by") { nextProgress = max(nextProgress, 0.40) }
+
+        if let downloadRange = output.range(of: "testing download speed") {
+            let downloadTail = output[downloadRange.lowerBound...]
+            let dots = min(downloadTail.filter { $0 == "." }.count, 80)
+            nextProgress = max(nextProgress, 0.42 + (Double(dots) / 80.0) * 0.28)
+        }
+        if output.contains("download:") { nextProgress = max(nextProgress, 0.72) }
+
+        if let uploadRange = output.range(of: "testing upload speed") {
+            let uploadTail = output[uploadRange.lowerBound...]
+            let dots = min(uploadTail.filter { $0 == "." }.count, 80)
+            nextProgress = max(nextProgress, 0.74 + (Double(dots) / 80.0) * 0.22)
+        }
+        if output.contains("upload:") { nextProgress = max(nextProgress, 0.99) }
+
+        progress = min(max(progress, nextProgress), 0.99)
+    }
+
+    private static func cleanTerminalOutput(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{0004}", with: "")
+            .replacingOccurrences(of: "\u{0008}", with: "")
+    }
+
+    private func parseOutput() {
+        var ping: Double = 0
+        var download: Double = 0
+        var upload: Double = 0
+
+        for line in liveOutput.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+
+            // Parse "Ping: 12.301 ms" (--simple format)
+            // or "Download: 227.17 Mbit/s"
+            // or "Upload: 198.05 Mbit/s"
+            if let colonIdx = trimmed.firstIndex(of: ":") {
+                let label = trimmed[..<colonIdx].trimmingCharacters(in: .whitespaces).lowercased()
+                let rest = trimmed[trimmed.index(after: colonIdx)...].trimmingCharacters(in: .whitespaces)
+                let numStr = rest.components(separatedBy: .whitespaces).first ?? ""
+                    .replacingOccurrences(of: ",", with: ".")
+                if let val = Double(numStr) {
+                    switch label {
+                    case "ping": ping = val
+                    case "download": download = val
+                    case "upload": upload = val
+                    default: break
+                    }
+                }
+            }
+
+            // Parse "Hosted by ... [227.17 km]: 12.079 ms" (default format ping)
+            if line.contains("Hosted by") || line.contains("hosted by") {
+                if let lastColon = line.lastIndex(of: ":") {
+                    let after = line[line.index(after: lastColon)...]
+                        .trimmingCharacters(in: .whitespaces)
+                    let numStr = after.components(separatedBy: .whitespaces).first ?? ""
+                        .replacingOccurrences(of: ",", with: ".")
+                    if let val = Double(numStr), ping == 0 {
+                        ping = val
+                    }
+                }
+            }
+        }
+
+        if ping > 0 || download > 0 || upload > 0 {
+            progress = 1
+            state = .done(ping: ping, download: download, upload: upload)
+        } else {
+            stopProgressTimer()
+            state = .failed("Could not parse speedtest output.\nMake sure speedtest-cli is installed.")
+        }
+    }
+}
+
+// MARK: - Speedtest View
+
+struct SpeedtestView: View {
+    @StateObject private var monitor = WiFiMonitor()
+    @StateObject private var speedtest = SpeedtestMonitor()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if monitor.info.active {
+                ScrollView {
+                    VStack(spacing: 20) {
+                        // Status ring / icon
+                        ZStack {
+                            Circle()
+                                .stroke(Color.radarBg2, lineWidth: 12)
+                                .frame(width: 140, height: 140)
+
+                            Circle()
+                                .trim(from: 0, to: speedtest.progress)
+                                .stroke(
+                                    AngularGradient(
+                                        gradient: Gradient(colors: [Color.radarDim, Color.radarBright, Color.signalExcellent, Color.radarBright]),
+                                        center: .center,
+                                        startAngle: .degrees(-90),
+                                        endAngle: .degrees(270)
+                                    ),
+                                    style: StrokeStyle(lineWidth: 12, lineCap: .round)
+                                )
+                                .rotationEffect(.degrees(-90))
+                                .frame(width: 140, height: 140)
+                                .animation(.easeInOut(duration: 0.25), value: speedtest.progress)
+
+                            VStack(spacing: 2) {
+                                if case .done = speedtest.state {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 32))
+                                        .foregroundStyle(Color.signalExcellent)
+                                    Text("Complete")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.textSecondary)
+                                } else if case .failed = speedtest.state {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 28))
+                                        .foregroundStyle(Color.signalWeak)
+                                    Text("Failed")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.textSecondary)
+                                } else if speedtest.state.isRunning {
+                                    Text("\(Int(speedtest.progress * 100))%")
+                                        .font(.system(.title2, design: .monospaced))
+                                        .fontWeight(.bold)
+                                        .foregroundStyle(Color.radarBright)
+                                    Text("Testing...")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.textSecondary)
+                                } else {
+                                    Image(systemName: "speedometer")
+                                        .font(.system(size: 34))
+                                        .foregroundStyle(Color.radarDim)
+                                    Text("Ready")
+                                        .font(.caption2)
+                                        .foregroundStyle(Color.textSecondary)
+                                }
+                            }
+                        }
+                        .padding(.top, AppLayout.contentTop)
+
+                        // Content area
+                        VStack(spacing: 12) {
+                            switch speedtest.state {
+                            case .idle:
+                                VStack(spacing: 10) {
+                                    Text("Run a Ookla Speedtest using\nthe official speedtest-cli")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Color.textSecondary)
+                                        .multilineTextAlignment(.center)
+
+                                    Button(action: { speedtest.start() }) {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "play.fill")
+                                            Text("Start Speedtest")
+                                                .fontWeight(.semibold)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(Color.signalExcellent)
+                                    .controlSize(.large)
+                                }
+
+                            case .running:
+                                VStack(spacing: 10) {
+                                    Text("Running speedtest-cli...")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Color.textSecondary)
+
+                                    ScrollView(.vertical) {
+                                        Text(speedtest.liveOutput.isEmpty ? "Waiting for speedtest-cli output..." : speedtest.liveOutput)
+                                            .font(.system(.caption, design: .monospaced))
+                                            .foregroundStyle(speedtest.liveOutput.isEmpty ? Color.textTertiary : Color.radarBright)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .textSelection(.enabled)
+                                    }
+                                    .frame(maxHeight: 200)
+                                    .padding(10)
+                                    .background(Color.radarBg)
+                                    .cornerRadius(8)
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.radarGrid, lineWidth: 0.5))
+                                }
+
+                            case .done(let ping, let download, let upload):
+                                VStack(spacing: 10) {
+                                    HStack(spacing: 8) {
+                                        resultCard(label: "Ping", value: String(format: "%.1f", ping), unit: "ms", color: Color.accentBlue)
+                                        resultCard(label: "Download", value: String(format: "%.1f", download), unit: "Mbps", color: Color.signalExcellent)
+                                        resultCard(label: "Upload", value: String(format: "%.1f", upload), unit: "Mbps", color: Color.signalFair)
+                                    }
+
+                                    Button(action: { speedtest.reset() }) {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "arrow.counterclockwise")
+                                            Text("Test Again")
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(Color.radarMid)
+                                    .controlSize(.small)
+                                }
+
+                            case .failed(let error):
+                                VStack(spacing: 10) {
+                                    Text(error)
+                                        .font(.subheadline)
+                                        .foregroundStyle(Color.signalDead)
+                                        .multilineTextAlignment(.center)
+
+                                    Button(action: { speedtest.reset() }) {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "arrow.counterclockwise")
+                                            Text("Retry")
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(Color.radarMid)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, AppLayout.contentGutter)
+
+                        Spacer(minLength: 0)
+                    }
+                }
+            } else {
+                VStack(spacing: 14) {
+                    Image(systemName: "wifi.slash").font(.system(size: 44)).foregroundStyle(Color.signalDead)
+                    Text("Wi-Fi Not Active").font(.title3).foregroundStyle(Color.textSecondary)
+                }
+                .padding(44)
+            }
+
+            Divider().background(Color.radarGrid)
+
+            HStack {
+                HStack(spacing: 4) {
+                    Circle().fill(speedtest.state.isIdle ? Color.radarGrid : speedtest.state.isDone ? Color.signalExcellent : Color.radarBright).frame(width: 6, height: 6)
+                    Text(statusText).font(.caption2).foregroundStyle(Color.textTertiary)
+                }
+                Spacer()
+                if speedtest.state.isRunning {
+                    Button("Cancel") { speedtest.reset() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(Color.signalDead)
+                }
+            }
+            .padding(.horizontal, AppLayout.contentGutter)
+            .padding(.vertical, AppLayout.footerVertical)
+            .background(Color.radarBg2)
+        }
+        .background(Color.panelBg)
+    }
+
+    var statusText: String {
+        switch speedtest.state {
+        case .idle: return "Idle"
+        case .running: return "Running via speedtest-cli..."
+        case .done: return "Completed"
+        case .failed: return "Failed"
+        }
+    }
+
+    func resultCard(label: String, value: String, unit: String, color: Color) -> some View {
+        VStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 8, design: .monospaced))
+                .foregroundStyle(Color.textTertiary)
+            Text(value)
+                .font(.system(.title3, design: .monospaced))
+                .fontWeight(.bold)
+                .foregroundStyle(color)
+            Text(unit)
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundStyle(Color.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(10)
+        .background(Color.radarBg2)
+        .cornerRadius(8)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.panelBorder, lineWidth: 1))
+    }
+}
+
 // MARK: - Main Tabbed Content
 
 struct ContentView: View {
@@ -836,18 +1268,20 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 tabButton(index: 0, icon: "wifi", label: "Signal")
                 tabButton(index: 1, icon: "antenna.radiowaves.left.and.right", label: "Radar")
+                tabButton(index: 2, icon: "speedometer", label: "Speedtest")
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 12)
             .padding(.top, 4)
             .background(Color.radarBg2)
 
             Divider().background(Color.radarGrid)
 
             // Content
-            if selectedTab == 0 {
-                SignalView()
-            } else {
-                RadarView()
+            switch selectedTab {
+            case 0: SignalView()
+            case 1: RadarView()
+            case 2: SpeedtestView()
+            default: SignalView()
             }
         }
         .frame(width: 400)
